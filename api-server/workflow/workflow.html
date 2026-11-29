@@ -1034,7 +1034,7 @@ function saveTask(){
     idxs.forEach(di=>tasks.push({...base,id:uid(),series,recur,day:DAYS[di],date:toISO(addDays(weekStart,di))}));
   } else if(recur==="weekly"){
     const series=uid();
-    recurTemplates.push({id:uid(),series,farm,content,notes,paddock,color:selColor,assignedStaff:[...selStaff],weeklyDay:day,createdAt:new Date().toISOString()});
+    recurTemplates.push({id:uid(),series,farm,content,notes,paddock,color:selColor,assignedStaff:[...selStaff],weeklyDay:day,startsOn:date,createdAt:new Date().toISOString()});
     tasks.push({...base,id:uid(),series,recur:"weekly",weeklyDay:day,day,date,slotDate:date});
   } else {
     tasks.push({...base,id:uid(),recur:"none",day,date});
@@ -1054,7 +1054,7 @@ function ensureRecurTemplates(){
   let added=false;
   Object.values(bySeries).forEach(t=>{
     if(!recurTemplates.some(tpl=>tpl.series===t.series)){
-      recurTemplates.push({id:uid(),series:t.series,farm:t.farm,content:t.content,notes:t.notes,paddock:t.paddock,color:t.color,assignedStaff:[...(t.assignedStaff||[])],weeklyDay:t.weeklyDay||t.day,createdAt:t.createdAt||new Date().toISOString()});
+      recurTemplates.push({id:uid(),series:t.series,farm:t.farm,content:t.content,notes:t.notes,paddock:t.paddock,color:t.color,assignedStaff:[...(t.assignedStaff||[])],weeklyDay:t.weeklyDay||t.day,startsOn:t.slotDate||t.date,createdAt:t.createdAt||new Date().toISOString()});
       added=true;
     }
   });
@@ -1064,8 +1064,19 @@ function materialiseWeekly(){
   if(!isAdmin) return;
   let added=false;
   recurTemplates.forEach(tpl=>{
+    // A weekly job only repeats from the week it was made — never back into earlier weeks.
+    // Older templates have no start date yet: work it out from the job that was originally created with it.
+    if(!tpl.startsOn){
+      const mine=tasks.filter(t=>t.series===tpl.series&&(t.slotDate||t.date));
+      const tc=Date.parse(tpl.createdAt||"");
+      const orig=mine.filter(t=>tc&&Math.abs(Date.parse(t.createdAt||"")-tc)<60000);
+      const pool=orig.length?orig:mine;
+      tpl.startsOn=pool.length?pool.map(t=>t.slotDate||t.date).sort()[0]:(tpl.createdAt||"").slice(0,10);
+      if(tpl.startsOn) added=true; else delete tpl.startsOn;
+    }
     const di=DAYS.indexOf(tpl.weeklyDay); if(di<0) return;
     const targetDate=toISO(addDays(weekStart,di));
+    if(tpl.startsOn&&targetDate<tpl.startsOn) return;                     // before this job was first set up
     if((tpl.skipDates||[]).includes(targetDate)) return;                 // that one was deleted on purpose
     if(tpl.endsBefore&&targetDate>=tpl.endsBefore) return;                // "this and all future" was deleted from here
     // slotDate = the week's slot a job was made for, so moving a job to another day doesn't make a second one appear
@@ -1099,6 +1110,7 @@ function editSeries(t,fields,day,date,scope){
       const di=DAYS.indexOf(day);
       const nd=x===t?date:toISO(addDays(getMonday(new Date(x.date+"T00:00:00")),di));
       Object.assign(x,{day,date:nd}); if(weekly){ x.weeklyDay=day; x.slotDate=nd; }
+      if(tpl&&x===t&&tpl.startsOn&&nd<tpl.startsOn) tpl.startsOn=nd;     // moved earlier in the week: keep it inside the series
     }
   });
 }

@@ -204,7 +204,7 @@ export async function workflow_jobs(ctx, { from, to, staff, farm, status } = {})
       const wd = weekdayOf(d);
       for (const tpl of arr(state.recurTemplates)) {
         if (tpl.weeklyDay !== wd || source.some((t) => t.series === tpl.series && (t.slotDate || t.date) === d)) continue;
-        if (arr(tpl.skipDates).includes(d) || (tpl.endsBefore && d >= tpl.endsBefore)) continue;   // deleted on purpose in the planner
+        if ((tpl.startsOn && d < tpl.startsOn) || arr(tpl.skipDates).includes(d) || (tpl.endsBefore && d >= tpl.endsBefore)) continue;   // deleted on purpose in the planner
         if (!mine(tpl) || !farmOk(tpl)) continue;
         rows.push({ date: d, farm: tpl.farm, paddock: tpl.paddock || undefined, job: tpl.content, notes: tpl.notes || undefined, staff: tpl.assignedStaff || [], done: false, repeats: "weekly", from_weekly_template: true });
       }
