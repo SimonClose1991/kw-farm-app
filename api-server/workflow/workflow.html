@@ -781,6 +781,7 @@ function onCellDrop(e){
   const farm=this.dataset.farm, day=this.dataset.day;
   const t=tasks.find(x=>x.id===dragId);
   if(!t) return;
+  if(t.recur==="weekly"&&!t.slotDate) t.slotDate=t.date;   // moving a weekly job mustn't make its slot look empty
   t.farm=farm; t.day=day; t.date=toISO(addDays(weekStart,DAYS.indexOf(day)));
   if(dragOverId!==null&&dragOverId!==dragId){
     const fi=tasks.findIndex(x=>x.id===dragId), ti=tasks.findIndex(x=>x.id===dragOverId);
@@ -942,12 +943,14 @@ function _showTaskModal(farm,day,content,notes,color,assigned){
   const dayOpts=DAYS.map(d=>`<option${day===d?" selected":""}>${esc(d)}</option>`).join("");
   const colorPills=COLORS.map(c=>{ const on=color===c.v; return `<button type="button" class="color-pill${on?" on":""}" data-color="${c.v}" style="background:${c.bg};border-color:${on?c.bd:"#e7e5e4"};color:${c.tx}"><span class="color-dot" style="background:${c.bd}"></span>${c.lb}</button>`; }).join("");
   const pills=staff.map(s=>{ const on=assigned.includes(s); return `<button type="button" class="staff-pill${on?" on":""}" data-name="${esc(s)}">${esc(displayName(s))}</button>`; }).join("");
-  openModal(`
-    <div class="modal-title">${editingId?"Edit task":"New task"}</div>
-    <div class="form-row">
-      <div><label>Farm / Area</label><select id="m-farm">${farmOpts}</select></div>
-      <div><label>Day</label><select id="m-day">${dayOpts}</select></div>
-    </div>
+  // A job that belongs to a repeating series is edited as "just this one" or "this and all future ones"
+  const t0=editingId?tasks.find(x=>x.id===editingId):null;
+  const recurBlock=(t0&&isSeries(t0))?`
+    <div class="form-field">
+      <label>🔁 Repeats ${recurLabel(t0.recur)} — apply changes to</label>
+      <label style="display:flex;align-items:center;justify-content:flex-start;gap:10px;font-size:15px;font-weight:500;text-transform:none;letter-spacing:0;color:#1c1917;margin:8px 0"><input type="radio" style="width:auto;flex:none;margin:0" name="m-scope" value="one" checked/> Just this one (${esc(fmtDate(t0.date))})</label>
+      <label style="display:flex;align-items:center;justify-content:flex-start;gap:10px;font-size:15px;font-weight:500;text-transform:none;letter-spacing:0;color:#1c1917;margin:8px 0"><input type="radio" style="width:auto;flex:none;margin:0" name="m-scope" value="future"/> This and all future ones</label>
+    </div>`:`
     <div class="form-field">
       <label>Repeat</label>
       <select id="m-recur">
@@ -956,7 +959,14 @@ function _showTaskModal(farm,day,content,notes,color,assigned){
         <option value="weekdays"${selRecur==="weekdays"?" selected":""}>Weekdays (Mon–Fri)</option>
         <option value="weekly"${selRecur==="weekly"?" selected":""}>Weekly (same day, ongoing)</option>
       </select>
+    </div>`;
+  openModal(`
+    <div class="modal-title">${editingId?"Edit task":"New task"}</div>
+    <div class="form-row">
+      <div><label>Farm / Area</label><select id="m-farm">${farmOpts}</select></div>
+      <div><label>Day</label><select id="m-day">${dayOpts}</select></div>
     </div>
+    ${recurBlock}
     <div class="form-field"><label>Task *</label><textarea id="m-content" rows="3" placeholder="What needs doing…">${esc(content)}</textarea></div>
     <div class="form-field"><label>Paddock / Location</label><input type="text" id="m-paddock" value="${esc(editingId ? (tasks.find(x=>x.id===editingId)?.paddock||'') : '')}" placeholder="e.g. Tank Paddock (optional)"/></div>
     <div class="form-field"><label>Notes</label><input type="text" id="m-notes" value="${esc(notes)}" placeholder="Extra info…"/></div>
@@ -978,8 +988,9 @@ function _showTaskModal(farm,day,content,notes,color,assigned){
     document.getElementById("m-save")?.addEventListener("click",saveTask);
     document.getElementById("m-dup")?.addEventListener("click",()=>{ closeModal(); dupTask(editingId); });
     document.getElementById("m-del")?.addEventListener("click",()=>{
-      if(!confirm("Delete this task?")) return;
-      closeModal(); delTask(editingId);
+      const t=tasks.find(x=>x.id===editingId);
+      closeModal();
+      if(t&&isSeries(t)) openDeleteChoice(editingId); else delTask(editingId);   // delTask asks "Delete this task?" itself
     });
     document.querySelectorAll("#m-colors .color-pill").forEach(btn=>{
       btn.addEventListener("click",()=>{
@@ -1011,7 +1022,10 @@ function saveTask(){
   const date=toISO(addDays(weekStart,DAYS.indexOf(day)));
   if(editingId){
     const t=tasks.find(x=>x.id===editingId);
-    if(t) Object.assign(t,{farm,day,content,notes,paddock,color:selColor,recur,assignedStaff:[...selStaff],date});
+    if(t&&isSeries(t)){
+      const scope=(document.querySelector('input[name="m-scope"]:checked')||{}).value==="future"?"future":"one";
+      editSeries(t,{farm,content,notes,paddock,color:selColor,assignedStaff:[...selStaff]},day,date,scope);
+    } else if(t) Object.assign(t,{farm,day,content,notes,paddock,color:selColor,recur,assignedStaff:[...selStaff],date});
     closeModal(); saveState(); render(); return;
   }
   const base={farm,content,notes,paddock,color:selColor,assignedStaff:[...selStaff],completed:false,createdAt:new Date().toISOString()};
@@ -1021,7 +1035,7 @@ function saveTask(){
   } else if(recur==="weekly"){
     const series=uid();
     recurTemplates.push({id:uid(),series,farm,content,notes,paddock,color:selColor,assignedStaff:[...selStaff],weeklyDay:day,createdAt:new Date().toISOString()});
-    tasks.push({...base,id:uid(),series,recur:"weekly",weeklyDay:day,day,date});
+    tasks.push({...base,id:uid(),series,recur:"weekly",weeklyDay:day,day,date,slotDate:date});
   } else {
     tasks.push({...base,id:uid(),recur:"none",day,date});
   }
@@ -1052,12 +1066,75 @@ function materialiseWeekly(){
   recurTemplates.forEach(tpl=>{
     const di=DAYS.indexOf(tpl.weeklyDay); if(di<0) return;
     const targetDate=toISO(addDays(weekStart,di));
-    if(!tasks.some(t=>t.series===tpl.series&&t.date===targetDate)){
-      tasks.push({farm:tpl.farm,content:tpl.content,notes:tpl.notes,paddock:tpl.paddock,color:tpl.color,assignedStaff:[...(tpl.assignedStaff||[])],completed:false,createdAt:new Date().toISOString(),id:uid(),series:tpl.series,recur:"weekly",weeklyDay:tpl.weeklyDay,day:DAYS[di],date:targetDate});
+    if((tpl.skipDates||[]).includes(targetDate)) return;                 // that one was deleted on purpose
+    if(tpl.endsBefore&&targetDate>=tpl.endsBefore) return;                // "this and all future" was deleted from here
+    // slotDate = the week's slot a job was made for, so moving a job to another day doesn't make a second one appear
+    if(!tasks.some(t=>t.series===tpl.series&&(t.slotDate||t.date)===targetDate)){
+      tasks.push({farm:tpl.farm,content:tpl.content,notes:tpl.notes,paddock:tpl.paddock,color:tpl.color,assignedStaff:[...(tpl.assignedStaff||[])],completed:false,createdAt:new Date().toISOString(),id:uid(),series:tpl.series,recur:"weekly",weeklyDay:tpl.weeklyDay,day:DAYS[di],date:targetDate,slotDate:targetDate});
       added=true;
     }
   });
   if(added) saveState();
+}
+
+/* ── Repeating jobs: change or delete one, or this-and-all-future ───────────────
+   daily / weekdays: separate jobs that share a `series` id.
+   weekly: a template (recurTemplates) that makes one job per week; a deleted date goes in the
+   template's skipDates, and "all future" sets endsBefore (or removes the template if nothing earlier is left). */
+function isSeries(t){ return !!(t&&t.series&&t.recur&&t.recur!=="none"); }
+function recurLabel(r){ return r==="daily"?"every day":r==="weekdays"?"Mon–Fri":"weekly"; }
+function slotOf(t){ return t.slotDate||t.date; }
+function tplFor(t){ return recurTemplates.find(x=>x.series===t.series); }
+function editSeries(t,fields,day,date,scope){
+  if(scope==="one"){
+    if(t.recur==="weekly"&&!t.slotDate) t.slotDate=t.date;               // remember the week's slot before this one is moved
+    Object.assign(t,fields,{day,date}); return;                          // recur/series stay as they are
+  }
+  const slot=slotOf(t), weekly=t.recur==="weekly", dayChanged=day!==t.day;
+  const tpl=weekly?tplFor(t):null;
+  if(tpl){ Object.assign(tpl,fields); if(dayChanged) tpl.weeklyDay=day; }
+  tasks.filter(x=>x.series===t.series&&slotOf(x)>=slot).forEach(x=>{
+    Object.assign(x,fields);                                            // done-ticks are left alone
+    if(x===t||(weekly&&dayChanged)){
+      const di=DAYS.indexOf(day);
+      const nd=x===t?date:toISO(addDays(getMonday(new Date(x.date+"T00:00:00")),di));
+      Object.assign(x,{day,date:nd}); if(weekly){ x.weeklyDay=day; x.slotDate=nd; }
+    }
+  });
+}
+function delSeries(id,scope){
+  const t=tasks.find(x=>x.id===id); if(!t) return;
+  const slot=slotOf(t), tpl=t.recur==="weekly"?tplFor(t):null;
+  if(scope==="one"){
+    tasks=tasks.filter(x=>x.id!==id);
+    if(tpl&&!(tpl.skipDates||[]).includes(slot)) tpl.skipDates=[...(tpl.skipDates||[]),slot];
+    toast("Deleted that one — the rest of the series is untouched");
+  } else {
+    const n=tasks.filter(x=>x.series===t.series&&slotOf(x)>=slot).length;
+    tasks=tasks.filter(x=>!(x.series===t.series&&slotOf(x)>=slot));
+    if(tpl){
+      if(tasks.some(x=>x.series===t.series)) tpl.endsBefore=(tpl.endsBefore&&tpl.endsBefore<slot)?tpl.endsBefore:slot;
+      else recurTemplates=recurTemplates.filter(x=>x!==tpl);
+    }
+    toast(`Deleted ${n} job${n===1?"":"s"} from here on`+(tpl?" — it won't repeat any more":""));
+  }
+  saveState(); render();
+}
+function openDeleteChoice(id){
+  const t=tasks.find(x=>x.id===id); if(!t) return;
+  const later=tasks.filter(x=>x.series===t.series&&x.id!==id&&slotOf(x)>=slotOf(t)).length;
+  openModal(`
+    <div class="modal-title">Delete repeating job</div>
+    <div style="font-size:13px;color:#57534e;margin-bottom:14px">“${esc(t.content)}” repeats ${recurLabel(t.recur)}. What do you want to delete?</div>
+    <button class="btn" type="button" id="dr-one" style="width:100%;margin-bottom:8px;padding:12px">Just this one (${esc(t.day)} ${esc(fmtDate(t.date))})</button>
+    <button class="btn" type="button" id="dr-future" style="width:100%;margin-bottom:8px;padding:12px;color:#ef4444;border-color:#fecaca">This and all future ones${later?` (${later} more already made)`:""}${t.recur==="weekly"?" — stops it repeating":""}</button>
+    <button class="btn" type="button" id="dr-cancel" style="width:100%;padding:12px">Cancel</button>
+  `);
+  setTimeout(()=>{
+    document.getElementById("dr-one")?.addEventListener("click",()=>{ closeModal(); delSeries(id,"one"); });
+    document.getElementById("dr-future")?.addEventListener("click",()=>{ closeModal(); delSeries(id,"future"); });
+    document.getElementById("dr-cancel")?.addEventListener("click",closeModal);
+  },30);
 }
 
 /* ── Task Actions ────────────────────────────────────────── */
@@ -1281,6 +1358,7 @@ function endTouchDrag(){
     if(!targetDay) targetDay=t.day;
     const di=DAYS.indexOf(targetDay);
     const moved=t.farm!==targetFarm||t.day!==targetDay;
+    if(t.recur==="weekly"&&!t.slotDate) t.slotDate=t.date;
     t.farm=targetFarm; t.day=targetDay; t.date=toISO(addDays(weekStart,di));
     if(touchDropTargetId!==null&&touchDropTargetId!==touchDragId){
       const fi=tasks.findIndex(x=>x.id===touchDragId);
