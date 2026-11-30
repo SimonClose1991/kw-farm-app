@@ -6,6 +6,7 @@ import LambFeedlotScreen from "./LambFeedlot.jsx";
 import ShearCrutchForm from "./ShearCrutchForm.jsx";
 import GpsCoverage, { clearGpsJob } from "./GpsCoverage.jsx";
 import Assistant from "./Assistant.jsx";
+import PaddockHistory from "./PaddockHistory.jsx";
 import { WithholdingCard } from "./Withholding.jsx";
 import { statusOf, treatmentPatch, parseDays, withholdingText } from "./withholding.js";
 import { agoText } from "./shearing.js";
@@ -450,6 +451,47 @@ function isoLocalDate(d) {
 }
 function todayStr() {
   return isoLocalDate(new Date());
+}
+// Whole days from an ISO date (yyyy-mm-dd) to today — used to back-date a paddock move
+function daysSinceDate(d) {
+  if (!d) return 0;
+  return Math.max(0, Math.round((new Date(todayStr() + "T00:00:00") - new Date(d + "T00:00:00")) / 86400000));
+}
+// "When did they move?" — today by default, or an earlier date if the move is being recorded late
+function MoveDateField({ value, onChange }) {
+  const isToday = value === todayStr();
+  return (
+    <div className="mt-4 text-left">
+      <div className="text-xs font-bold text-slate-400 uppercase tracking-wide mb-1">When did they move?</div>
+      <div className="flex items-center gap-2">
+        <button type="button" onClick={() => onChange(todayStr())}
+          className={`px-3 py-2 rounded-xl text-sm font-semibold border ${isToday ? "bg-red-900 text-white border-red-900" : "bg-white text-slate-600 border-slate-200"}`}>Today</button>
+        <input type="date" value={value} max={todayStr()}
+          onChange={(e) => onChange(e.target.value && e.target.value <= todayStr() ? e.target.value : todayStr())}
+          className={`flex-1 min-w-0 border rounded-xl px-3 py-2 text-sm bg-white ${isToday ? "border-slate-200" : "border-amber-400"}`} />
+      </div>
+      {!isToday && <div className="text-xs text-amber-600 mt-1">Back-dated {daysSinceDate(value)} day{daysSinceDate(value) === 1 ? "" : "s"} — it will show in the mob's history on {value}.</div>}
+    </div>
+  );
+}
+// Confirm dialog shown before any paddock move saves. Calls onConfirm(dateISO).
+function PendingMoveDialog({ pm, onCancel, onConfirm }) {
+  const [date, setDate] = React.useState(pm.fixedDate || todayStr());
+  return (
+    <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/40 backdrop-blur-sm px-6">
+      <div className="bg-white rounded-3xl w-full max-w-sm p-5 shadow-2xl">
+        <div className="text-center font-bold text-slate-800 mb-1">Confirm move</div>
+        <p className="text-center text-sm text-slate-500 mb-1">
+          Move <strong className="text-slate-800">{pm.label}</strong> from <strong className="text-slate-800">{pm.from}</strong> to <strong className="text-slate-800">{pm.to}</strong>?
+        </p>
+        {pm.fixedDate ? (pm.fixedDate !== todayStr() && <p className="text-center text-xs text-amber-600 mb-1">Dated {pm.fixedDate}</p>) : <MoveDateField value={date} onChange={setDate} />}
+        <div className="flex gap-2 mt-4">
+          <button onClick={onCancel} className="flex-1 bg-slate-100 text-slate-600 rounded-2xl py-3 font-bold">Cancel</button>
+          <button onClick={() => onConfirm(date)} className="flex-1 bg-red-900 text-white rounded-2xl py-3 font-bold">Confirm Move</button>
+        </div>
+      </div>
+    </div>
+  );
 }
 // Display an ISO date (yyyy-mm-dd) as dd/mm/yyyy
 // Parse a history detail like "Lambs marked: 209, Date: 2026-08-01, Notes: x"
@@ -2417,6 +2459,7 @@ function PaddockMoveSheet({ mob, paddocks, farmName, startAtAction = false, onCl
   const [action, setAction] = React.useState(startAtAction ? null : "move"); // null = choosing, "move" | "split"
   const [splitCount, setSplitCount] = React.useState("");
   const [pendingTarget, setPendingTarget] = React.useState(null); // paddock tapped, awaiting confirmation
+  const [moveDate, setMoveDate] = React.useState(todayStr());
   const count = Number(mob?.count) || 0;
   const sortedPaddocks = [...(paddocks || [])].sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   const splitN = Number(splitCount);
@@ -2489,12 +2532,13 @@ function PaddockMoveSheet({ mob, paddocks, farmName, startAtAction = false, onCl
                 <strong className="text-slate-800">{mob?.name}</strong> from <strong className="text-slate-800">{mob?.paddock}</strong> to <strong className="text-slate-800">{pendingTarget.name}</strong>?
               </p>
             </div>
+            <div className="pl-5 pr-20 pb-4"><MoveDateField value={moveDate} onChange={setMoveDate} /></div>
             <div className="p-4 border-t border-slate-100 flex gap-2 flex-shrink-0">
-              <button onClick={() => setPendingTarget(null)} className="flex-1 bg-slate-100 text-slate-600 rounded-2xl py-3 font-bold">Cancel</button>
+              <button onClick={() => { setPendingTarget(null); setMoveDate(todayStr()); }} className="flex-1 bg-slate-100 text-slate-600 rounded-2xl py-3 font-bold">Cancel</button>
               <button onClick={() => {
                 const p = pendingTarget;
                 setPendingTarget(null);
-                if (action === "move") onMoveAll?.(p); else onSplit?.(p, splitN);
+                if (action === "move") onMoveAll?.(p, moveDate); else onSplit?.(p, splitN, moveDate);
               }} className="flex-1 bg-red-900 text-white rounded-2xl py-3 font-bold">Confirm Move</button>
             </div>
           </div>
@@ -3482,6 +3526,7 @@ export default function App() {
   const [showAddPaddock, setShowAddPaddock] = useState(false);
   const [newPaddockForm, setNewPaddockForm] = useState({});
   const [paddockDetail, setPaddockDetail] = useState(null);
+  const [paddockTabState, setPaddockTabState] = useState({ id: null, tab: "summary" }); // "summary" | "history" — tied to a paddock id so it resets for the next one
   // Which of the two full-screen detail overlays is on top — both selectedMobId
   // and paddockDetail can now be populated at once (so the Livestock⇄Paddock
   // switcher has something to jump to), so this decides which actually renders.
@@ -4101,7 +4146,7 @@ export default function App() {
         return;
       }
     }
-    if (name === "Move" && formValues["Move to paddock"]) { patch.paddock = formValues["Move to paddock"]; patch.daysInPaddock = 0; }
+    if (name === "Move" && formValues["Move to paddock"]) { patch.paddock = formValues["Move to paddock"]; patch.daysInPaddock = daysSinceDate(formValues["Date"] || todayStr()); }
     if (name === "Death" && formValues["Number of deaths"]) patch.count = Math.max(0, mob.count - Number(formValues["Number of deaths"]));
     if (name === "Sale" && formValues["Number sold"]) patch.count = Math.max(0, mob.count - Number(formValues["Number sold"]));
     if (name === "DSE" && formValues["DSE rating per head"]) patch.dse = Number(formValues["DSE rating per head"]);
@@ -4828,14 +4873,15 @@ export default function App() {
                       label: toMove.length > 1 ? `${toMove.length} mobs (${toMove.reduce((s, m) => s + m.count, 0)} head)` : toMove[0].name,
                       from: fromLabel,
                       to: targetPaddock,
-                      onConfirm: () => {
-                        const dateStr = todayStr();
+                      onConfirm: (moveDate) => {
+                        const dateStr = moveDate || todayStr();
+                        const dip = daysSinceDate(dateStr);
                         const ids = new Set(toMove.map(m => m.id));
-                        setMobs(prev => prev.map(m => ids.has(m.id) ? { ...m, paddock: targetPaddock, daysInPaddock: 0 } : m));
+                        setMobs(prev => prev.map(m => ids.has(m.id) ? { ...m, paddock: targetPaddock, daysInPaddock: dip } : m));
                         showToast(toMove.length > 1 ? `${toMove.length} mobs → ${targetPaddock}` : `${toMove[0].name} → ${targetPaddock}`);
                         markChanged();
                         toMove.forEach(m => {
-                          api.updateMob(m.id, { paddock: targetPaddock, daysInPaddock: 0 })
+                          api.updateMob(m.id, { paddock: targetPaddock, daysInPaddock: dip })
                             .then(() => api.addMobHistory(m.id, { action: "Move", detail: `Moved from ${m.paddock} to ${targetPaddock}`, date: dateStr }))
                             .then((created) => { if (created?.id) setHistory(prev => ({ ...prev, [m.id]: [created, ...(prev[m.id] || [])] })); })
                             .catch(err => showToast(err.message || "Couldn't save move"));
@@ -5764,12 +5810,19 @@ export default function App() {
         const dseTotal = paddockMobs.reduce((s, m) => s + m.count * (Number(m.dse) || 0), 0);
         const isGrazingPaddock = !NON_GRAZING_LAND_USES.has(paddockDetail.landUse);
         const dsePerHa = (isGrazingPaddock && combinedHa) ? dseTotal / combinedHa : 0;
+        const paddockTab = paddockTabState.id === paddockDetail.id ? paddockTabState.tab : "summary";
+        const setPaddockTab = (tab) => setPaddockTabState({ id: paddockDetail.id, tab });
         return (
           <Modal title={paddockEditMode ? "Edit Paddock" : paddockDetail.name} onClose={() => { setPaddockDetail(null); setSelectedMobId(null); setDetailView(null); setPaddockEditMode(false); setConfirmPaddockDel(false); }}>
             {!paddockEditMode && (
-              <div className="flex gap-2 mb-4">
-                <button disabled className="flex-1 py-2 rounded-xl text-sm font-bold bg-red-950 text-white flex items-center justify-center gap-1.5">
+              <div className="flex gap-1.5 mb-4 [&>button]:whitespace-nowrap [&>button]:text-[13px] [&>button]:px-1">
+                <button onClick={() => setPaddockTab("summary")}
+                  className={`flex-1 py-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 ${paddockTab === "summary" ? "bg-red-950 text-white" : "bg-slate-100 text-slate-600 active:bg-slate-200"}`}>
                   🌾 Paddock
+                </button>
+                <button onClick={() => setPaddockTab("history")}
+                  className={`flex-1 py-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 ${paddockTab === "history" ? "bg-red-950 text-white" : "bg-slate-100 text-slate-600 active:bg-slate-200"}`}>
+                  📋 History
                 </button>
                 <button
                   disabled={paddockMobs.length === 0}
@@ -5902,6 +5955,14 @@ export default function App() {
                   </button>
                 ))}
               </div>
+            ) : paddockTab === "history" ? (
+              <PaddockHistory
+                paddock={paddockDetail} farmName={farmName} api={api}
+                fooHistory={fooHistory}
+                sprayInventory={sprayInventory.filter((s) => s.farmId == null || !currentFarmRecord?.id || s.farmId === currentFarmRecord.id)}
+                allMobHistory={allMobHistory}
+                fieldNotes={fieldNotes.filter((n) => !n.farmName || n.farmName === farmName)}
+              />
             ) : (
             <>
             <div className="flex items-center justify-between mb-3">
@@ -7282,13 +7343,14 @@ export default function App() {
                       label: mob.name,
                       from: mob.paddock,
                       to: p.name,
-                      onConfirm: async () => {
-                        const dateStr = todayStr();
+                      onConfirm: async (moveDate) => {
+                        const dateStr = moveDate || todayStr();
+                        const dip = daysSinceDate(dateStr);
                         const detail = `Moved from ${mob.paddock} to ${p.name}`;
-                        setMobs(prev => prev.map(m => m.id === mob.id ? { ...m, paddock: p.name, daysInPaddock: 0 } : m));
+                        setMobs(prev => prev.map(m => m.id === mob.id ? { ...m, paddock: p.name, daysInPaddock: dip } : m));
                         showToast(`${mob.name} → ${p.name}`);
                         try {
-                          await api.updateMob(mob.id, { paddock: p.name, daysInPaddock: 0 });
+                          await api.updateMob(mob.id, { paddock: p.name, daysInPaddock: dip });
                           await api.addMobHistory(mob.id, { action: "Move", detail, date: dateStr });
                         } catch (err) { showToast(err.message || "Couldn't save move"); }
                       },
@@ -8274,7 +8336,7 @@ export default function App() {
               <button onClick={() => {
                 const dest = formValues["Move to paddock"];
                 if (actionForm === "Move" && dest && dest !== selectedMob?.paddock) {
-                  setPendingMove({ label: selectedMob?.name, from: selectedMob?.paddock || "Unassigned", to: dest, onConfirm: submitAction });
+                  setPendingMove({ label: selectedMob?.name, from: selectedMob?.paddock || "Unassigned", to: dest, fixedDate: formValues["Date"] || todayStr(), onConfirm: () => submitAction() });
                   return;
                 }
                 submitAction();
@@ -8917,18 +8979,8 @@ export default function App() {
 
       {/* ── Move confirmation — shown before ANY paddock move actually saves ── */}
       {pendingMove && (
-        <div className="fixed inset-0 z-[300] flex items-center justify-center bg-black/40 backdrop-blur-sm px-6">
-          <div className="bg-white rounded-3xl w-full max-w-sm p-5 shadow-2xl">
-            <div className="text-center font-bold text-slate-800 mb-1">Confirm move</div>
-            <p className="text-center text-sm text-slate-500 mb-4">
-              Move <strong className="text-slate-800">{pendingMove.label}</strong> from <strong className="text-slate-800">{pendingMove.from}</strong> to <strong className="text-slate-800">{pendingMove.to}</strong>?
-            </p>
-            <div className="flex gap-2">
-              <button onClick={() => setPendingMove(null)} className="flex-1 bg-slate-100 text-slate-600 rounded-2xl py-3 font-bold">Cancel</button>
-              <button onClick={() => { const fn = pendingMove.onConfirm; setPendingMove(null); fn(); }} className="flex-1 bg-red-900 text-white rounded-2xl py-3 font-bold">Confirm Move</button>
-            </div>
-          </div>
-        </div>
+        <PendingMoveDialog pm={pendingMove} onCancel={() => setPendingMove(null)}
+          onConfirm={(date) => { const fn = pendingMove.onConfirm; setPendingMove(null); fn(date); }} />
       )}
 
       {/* ── Paddock picker bottom sheet (from Mob Details paddock tile) ── */}
@@ -8939,20 +8991,24 @@ export default function App() {
           farmName={farmName}
           startAtAction={true}
           onClose={() => setShowPaddockPicker(false)}
-          onMoveAll={async (target) => {
+          onMoveAll={async (target, moveDate) => {
             const mobId = selectedMob.id;
+            const dateStr = moveDate || todayStr();
+            const dip = daysSinceDate(dateStr);
             const detail = `Moved from ${selectedMob.paddock} to ${target.name}`;
-            setMobs(prev => prev.map(m => m.id === mobId ? { ...m, paddock: target.name, daysInPaddock: 0 } : m));
+            setMobs(prev => prev.map(m => m.id === mobId ? { ...m, paddock: target.name, daysInPaddock: dip } : m));
             setShowPaddockPicker(false);
             showToast(`${selectedMob.name} → ${target.name}`);
             try {
-              await api.updateMob(mobId, { paddock: target.name, daysInPaddock: 0 });
-              const hEntry = await api.addMobHistory(mobId, { action: "Move", detail, date: todayStr() });
-              setHistory(prev => ({ ...prev, [mobId]: [{ id: hEntry?.id, action: "Move", detail, date: todayStr(), authorName: currentUser?.name || null }, ...(prev[mobId] || [])] }));
+              await api.updateMob(mobId, { paddock: target.name, daysInPaddock: dip });
+              const hEntry = await api.addMobHistory(mobId, { action: "Move", detail, date: dateStr });
+              setHistory(prev => ({ ...prev, [mobId]: [{ id: hEntry?.id, action: "Move", detail, date: dateStr, authorName: currentUser?.name || null }, ...(prev[mobId] || [])] }));
             } catch (err) { showToast(err.message || "Couldn't save move"); }
           }}
-          onSplit={async (target, moveCount) => {
+          onSplit={async (target, moveCount, moveDate) => {
             const mobId = selectedMob.id;
+            const dateStr = moveDate || todayStr();
+            const dip = daysSinceDate(dateStr);
             const remaining = selectedMob.count - moveCount;
             const detail = `Split: ${moveCount} head moved to ${target.name}, ${remaining} remain in ${selectedMob.paddock}`;
             setMobs(prev => prev.map(m => m.id === mobId ? { ...m, count: remaining } : m));
@@ -8960,23 +9016,23 @@ export default function App() {
             showToast(`${moveCount} head → ${target.name}, ${remaining} remain`);
             try {
               await api.updateMob(mobId, { count: remaining });
-              const hEntry = await api.addMobHistory(mobId, { action: "Move", detail, date: todayStr() });
-              setHistory(prev => ({ ...prev, [mobId]: [{ id: hEntry?.id, action: "Move", detail, date: todayStr(), authorName: currentUser?.name || null }, ...(prev[mobId] || [])] }));
+              const hEntry = await api.addMobHistory(mobId, { action: "Move", detail, date: dateStr });
+              setHistory(prev => ({ ...prev, [mobId]: [{ id: hEntry?.id, action: "Move", detail, date: dateStr, authorName: currentUser?.name || null }, ...(prev[mobId] || [])] }));
               // Same mob already holds a portion in the target paddock? Merge the numbers.
               const existing = mobs.find(m => m.id !== mobId && m.paddock === target.name && m.name === selectedMob.name && m.species === selectedMob.species);
               if (existing) {
-                const merged = await api.updateMob(existing.id, { count: Number(existing.count) + moveCount, daysInPaddock: 0 });
+                const merged = await api.updateMob(existing.id, { count: Number(existing.count) + moveCount, daysInPaddock: dip });
                 setMobs(prev => prev.map(m => m.id === existing.id ? { ...m, ...merged } : m));
-                await api.addMobHistory(existing.id, { action: "Move", detail: `Received ${moveCount} head split from ${selectedMob.paddock}`, date: todayStr() });
+                await api.addMobHistory(existing.id, { action: "Move", detail: `Received ${moveCount} head split from ${selectedMob.paddock}`, date: dateStr });
               } else {
                 // Identical mob — SAME name and details, just a portion in another
                 // paddock. Copy EVERY field (incl. WHP/treatment status) and the
                 // full history, so drenches and records follow the animals.
                 const { id: _sid, farmId: _sfid, createdAt: _sca, updatedAt: _sua, ...restOfMob } = selectedMob;
-                const newMob = await api.createMob(farmName, { ...restOfMob, count: moveCount, paddock: target.name, daysInPaddock: 0 });
+                const newMob = await api.createMob(farmName, { ...restOfMob, count: moveCount, paddock: target.name, daysInPaddock: dip });
                 setMobs(prev => [...prev, newMob]);
                 try { await api.copyMobHistory(newMob.id, mobId); } catch {}
-                await api.addMobHistory(newMob.id, { action: "Move", detail: `Split ${moveCount} head from ${selectedMob.paddock}`, date: todayStr() });
+                await api.addMobHistory(newMob.id, { action: "Move", detail: `Split ${moveCount} head from ${selectedMob.paddock}`, date: dateStr });
               }
             } catch (err) { showToast(err.message || "Couldn't save split"); }
           }}
