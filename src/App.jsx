@@ -470,7 +470,7 @@ function MoveDateField({ value, onChange }) {
           onChange={(e) => onChange(e.target.value && e.target.value <= todayStr() ? e.target.value : todayStr())}
           className={`flex-1 min-w-0 border rounded-xl px-3 py-2 text-sm bg-white ${isToday ? "border-slate-200" : "border-amber-400"}`} />
       </div>
-      {!isToday && <div className="text-xs text-amber-600 mt-1">Back-dated {daysSinceDate(value)} day{daysSinceDate(value) === 1 ? "" : "s"} — it will show in the mob's history on {value}.</div>}
+      {!isToday && <div className="text-xs text-amber-600 mt-1">Back-dated {daysSinceDate(value)} day{daysSinceDate(value) === 1 ? "" : "s"} — it will show in the mob's history on {fmtDMY(value)}.</div>}
     </div>
   );
 }
@@ -484,7 +484,7 @@ function PendingMoveDialog({ pm, onCancel, onConfirm }) {
         <p className="text-center text-sm text-slate-500 mb-1">
           Move <strong className="text-slate-800">{pm.label}</strong> from <strong className="text-slate-800">{pm.from}</strong> to <strong className="text-slate-800">{pm.to}</strong>?
         </p>
-        {pm.fixedDate ? (pm.fixedDate !== todayStr() && <p className="text-center text-xs text-amber-600 mb-1">Dated {pm.fixedDate}</p>) : <MoveDateField value={date} onChange={setDate} />}
+        {pm.fixedDate ? (pm.fixedDate !== todayStr() && <p className="text-center text-xs text-amber-600 mb-1">Dated {fmtDMY(pm.fixedDate)}</p>) : <MoveDateField value={date} onChange={setDate} />}
         <div className="flex gap-2 mt-4">
           <button onClick={onCancel} className="flex-1 bg-slate-100 text-slate-600 rounded-2xl py-3 font-bold">Cancel</button>
           <button onClick={() => onConfirm(date)} className="flex-1 bg-red-900 text-white rounded-2xl py-3 font-bold">Confirm Move</button>
@@ -3674,6 +3674,11 @@ export default function App() {
   const [gpsJobs, setGpsJobs] = useState([]);       // GPS jobs in progress on the server (shared between people)
   const refreshGpsJobs = React.useCallback(() => { if (farmName) api.listGpsJobs(farmName).then((r) => setGpsJobs(Array.isArray(r) ? r : [])).catch(() => {}); }, [farmName]);
   React.useEffect(() => { if (paddockDetail) refreshGpsJobs(); }, [paddockDetail?.id, refreshGpsJobs]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Mob Activity lists the farm's recent records — load them when the screen opens
+  // (it used to show only mobs opened since the app started, so it was empty at first)
+  React.useEffect(() => {
+    if (tab === "mobactivity" && loggedInEmail) api.listAllMobHistory(farmName).then(setAllMobHistory).catch(() => {});
+  }, [tab, farmName, loggedInEmail]); // eslint-disable-line react-hooks/exhaustive-deps
   // Google Maps API key is supplied at build/deploy time via Render's environment
   // variables (VITE_GOOGLE_MAPS_KEY) — never entered or stored in the app itself.
   const googleMapsKey = (typeof import.meta !== "undefined" && import.meta.env?.VITE_GOOGLE_MAPS_KEY) || "";
@@ -3936,6 +3941,7 @@ export default function App() {
   // pre-resolves it so the switcher's "Livestock" button is an instant jump
   // rather than needing the multi-mob picker.
   const openPaddockDetail = (p) => {
+    setTab("map"); // the paddock screen lives on the Map tab — without this, opening a paddock from Livestock or the Paddock list showed nothing
     setPaddockDetail(p);
     setDetailView("paddock");
     setMobPickerList(null);
@@ -7188,9 +7194,11 @@ export default function App() {
   );
 
   const MobActivityScreen = () => {
-    const allHistory = Object.entries(history).flatMap(([mobId, entries]) =>
-      entries.map((e) => ({ ...e, mob: mobs.find((m) => m.id === Number(mobId))?.name || "Unknown" }))
-    );
+    // newest first, latest 100 — straight from the server's farm-wide history
+    const allHistory = [...allMobHistory]
+      .sort((a, b) => String(b.date || "").localeCompare(String(a.date || "")) || Number(b.id || 0) - Number(a.id || 0))
+      .slice(0, 100)
+      .map((e) => ({ ...e, mob: e.mobName || mobs.find((m) => m.id === Number(e.mobId))?.name || "Unknown" }));
     return (
       <div className="pb-24 bg-stone-50 min-h-screen">
         <div className="bg-white flex items-center px-4 py-4 sticky top-0 z-10 border-b border-stone-100">
@@ -7746,7 +7754,7 @@ export default function App() {
           </button>
           <button
             disabled={!paddockDetail}
-            onClick={() => setDetailView("paddock")}
+            onClick={() => { setTab("map"); setDetailView("paddock"); }}
             className={`flex-1 py-2 rounded-xl text-sm font-bold flex items-center justify-center gap-1.5 ${!paddockDetail ? "bg-slate-50 text-slate-300" : "bg-slate-100 text-slate-600 active:bg-slate-200"}`}
           >
             🌾 Paddock{paddockDetail ? ` — ${paddockDetail.name}` : ""}
@@ -8317,7 +8325,7 @@ export default function App() {
                   : (actionForm === "Mark" && isCattleMob(selectedMob)) ? CATTLE_MARK_FIELDS
                   : ACTION_FIELDS[actionForm] || []).map((f) => (
                   <div key={f.label}>
-                    {f.type !== "score_counter" && <label className="text-sm font-semibold text-slate-600 block mb-1">{f.label}</label>}
+                    {f.type !== "score_counter" && !f.label.startsWith("_") && <label className="text-sm font-semibold text-slate-600 block mb-1">{f.label}</label>}
                     {renderField(f)}
                   </div>
                 ))}

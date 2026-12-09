@@ -388,7 +388,7 @@ function RationTab({ pens, settings, isAdmin }) {
     <>
       <div className={CARD}>
         <div className="font-bold text-slate-800">Mixer wagon ration</div>
-        <div className="text-xs text-slate-400 mb-3">How much of each ingredient to load for the active pens</div>
+        <div className="text-xs text-slate-400 mb-3">How much of each ingredient to load for the active pens, in loading order</div>
         <div className="grid grid-cols-3 gap-2 mb-3">
           {[["AM", `AM (${Math.round(splitFor("AM", settings) * 100)}%)`], ["PM", `PM (${Math.round(splitFor("PM", settings) * 100)}%)`], ["ALL", "All day"]].map(([id, label]) => (
             <button key={id} onClick={() => setPeriod(id)}
@@ -410,7 +410,7 @@ function RationTab({ pens, settings, isAdmin }) {
           <div className="space-y-2">
             {load.rows.map((r, i) => (
               <div key={i} className="flex items-center justify-between bg-slate-50 rounded-xl px-3 py-2.5">
-                <div><div className="font-semibold text-slate-700">{r.name}</div><div className="text-xs text-slate-400">{r.kgPerHead} kg/head</div></div>
+                <div className="flex items-center gap-2.5"><span className="w-6 h-6 rounded-full bg-stone-800 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{i + 1}</span><div><div className="font-semibold text-slate-700">{r.name}</div><div className="text-xs text-slate-400">{r.kgPerHead} kg/head</div></div></div>
                 <div className="text-xl font-extrabold text-slate-800">{formatKg(r.amount)}</div>
               </div>
             ))}
@@ -440,7 +440,7 @@ function RationTab({ pens, settings, isAdmin }) {
           <div className="space-y-2 mt-3">
             {breakdown.map((r, i) => (
               <div key={i} className="flex items-center justify-between bg-slate-50 rounded-xl px-3 py-2.5">
-                <div><div className="font-semibold text-slate-700">{r.name}</div><div className="text-xs text-slate-400">{r.kgPerHead} kg/head</div></div>
+                <div className="flex items-center gap-2.5"><span className="w-6 h-6 rounded-full bg-stone-800 text-white text-xs font-bold flex items-center justify-center flex-shrink-0">{i + 1}</span><div><div className="font-semibold text-slate-700">{r.name}</div><div className="text-xs text-slate-400">{r.kgPerHead} kg/head</div></div></div>
                 <div className="text-xl font-extrabold text-slate-800">{formatKg(r.amount)}</div>
               </div>
             ))}
@@ -960,6 +960,18 @@ function SettingsTab({ pens, setPens, settings, setSettings, history, showToast,
     finally { setBusy(false); }
   };
 
+  // The saved order is the order things go into the mixer — the Ration tab lists them the same way
+  const moveRow = (i, dir) => setRows((p) => {
+    const j = i + dir;
+    if (j < 0 || j >= p.length) return p;
+    const next = [...p];
+    [next[i], next[j]] = [next[j], next[i]];
+    return next;
+  });
+  const saved = settings.ingredients || [];
+  const unsaved = rows.length !== saved.length
+    || rows.some((r, i) => r.name.trim() !== saved[i].name || num(r.kg) !== num(saved[i].kgPerHead));
+
   const saveMix = () => {
     const ingredients = rows.map((r) => ({ name: r.name.trim(), kgPerHead: num(r.kg) }));
     if (ingredients.some((i) => !i.name)) { showToast("Every ingredient needs a name"); return; }
@@ -1010,10 +1022,16 @@ function SettingsTab({ pens, setPens, settings, setSettings, history, showToast,
 
       <div className={CARD}>
         <div className="font-bold text-slate-800 mb-1">Mix ingredients</div>
-        <div className="text-xs text-slate-400 mb-3">kg per head per day. Used by the Ration tab and as the default for new pens.</div>
+        <div className="text-xs text-slate-400 mb-3">kg per head per day. Used by the Ration tab and as the default for new pens. Use ▲ ▼ to put them in the order they go into the mixer.</div>
         <div className="space-y-2">
           {rows.map((r, i) => (
-            <div key={i} className="grid grid-cols-[1fr_90px_32px] gap-2 items-center">
+            <div key={i} className="grid grid-cols-[32px_1fr_72px_24px] gap-1.5 items-center">
+              <div className="flex flex-col gap-0.5">
+                <button type="button" onClick={() => moveRow(i, -1)} disabled={i === 0} aria-label={`Move ${r.name || "ingredient"} up`}
+                  className="h-5 rounded-md bg-slate-100 text-slate-600 text-[10px] leading-none disabled:opacity-25">▲</button>
+                <button type="button" onClick={() => moveRow(i, 1)} disabled={i === rows.length - 1} aria-label={`Move ${r.name || "ingredient"} down`}
+                  className="h-5 rounded-md bg-slate-100 text-slate-600 text-[10px] leading-none disabled:opacity-25">▼</button>
+              </div>
               <input value={r.name} onChange={(e) => setRows((p) => p.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} placeholder="e.g. Silage" className={INPUT} />
               <input type="text" inputMode="decimal" value={r.kg} onChange={(e) => setRows((p) => p.map((x, j) => (j === i ? { ...x, kg: e.target.value } : x)))} placeholder="0" className={`${INPUT} text-center`} />
               <button onClick={() => setRows((p) => p.filter((_, j) => j !== i))} className="text-rose-500 text-lg">✕</button>
@@ -1025,6 +1043,7 @@ function SettingsTab({ pens, setPens, settings, setSettings, history, showToast,
           <button onClick={() => setRows((p) => [...p, { name: "", kg: "" }])} className="text-sm font-semibold text-slate-600">+ Add ingredient</button>
           <div className="text-xs text-slate-400">Total <span className="font-bold text-slate-700">{draftTotal.toFixed(4)}</span> kg/head/day</div>
         </div>
+        {unsaved && <div className="text-xs text-amber-700 bg-amber-50 rounded-xl px-3 py-2 mt-3">Not saved yet — tap Save mix to keep your changes.</div>}
         <button onClick={saveMix} disabled={busy} className={`${BTN_DARK} w-full mt-3 ${busy ? "opacity-50" : ""}`}>Save mix</button>
         <button onClick={applyToAllPens} disabled={busy || (settings.ingredients || []).length === 0} className={`${BTN_LIGHT} w-full mt-2 ${busy || (settings.ingredients || []).length === 0 ? "opacity-50" : ""}`}>
           Apply saved total ({Math.round(mixTotalPerHead(settings.ingredients) * 10000) / 10000}) to all pens
